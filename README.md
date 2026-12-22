@@ -22,18 +22,14 @@ Smart search and face recognition start working once their models (about 2.6 GB)
 
 **The archive isn't part of Cloud in a Bottle's bundled backups.** By default it's on your instance's own disk, so keep a second copy of your photos: connect the archive to S3 in the dashboard, or use the backup options in Immich's settings.
 
-## Updating from a version before 1.0.0
+## Versions before 1.0.0
 
-The first start upgrades the database from Postgres 14 to 19 and Immich to version 4. It needs free disk space for a second copy of the database. You need version 3 or later of the mobile app afterwards.
-
-- The old database stays in the app's data as `postgres-14.bak`. Once everything looks right, delete it. To go back instead, delete `postgres-19`, rename `postgres-14.bak` to `postgres`, and run the previous image, if your instance still has it (it can't be built from source any more). Anything added since the update won't be in it.
-- If the upgrade fails, the app keeps showing "Immich is starting", the reason is in its logs, and your data is still in the old database.
-- Photos stay where they were, in app data, which is included in backups. To move them to the archive, stop the app, move the `photos` folder from its app data to its archive folder, and start it: Immich updates its records.
+There's no upgrade from versions before 1.0.0. If the app finds their data, it stops with an error in its logs and changes nothing. Move or delete the old `postgres` and `photos` folders in its app data to start fresh.
 
 ## How it works
 
 - `Dockerfile` adds Postgres 19 (with pgvector and VectorChord), Valkey and nginx to [imagegenius/immich](https://github.com/imagegenius/docker-immich), the single-container build that Immich's documentation links to.
-- `rootfs/etc/s6-overlay/s6-rc.d/` defines the services. `prepare-app.sh` and `prepare-postgres.sh` run before them on every boot.
+- `rootfs/etc/s6-overlay/s6-rc.d/` defines the services. `prepare-app.sh` runs before them on every boot.
 - `oidc_bridge.py` signs you in. Immich only supports single sign-on through OpenID Connect, so this is a minimal provider that vouches for whoever the router says is the owner. `setup_owner.py` uses it on first boot to create your account and skip the welcome screens.
 - nginx is the only way in. Immich's API and share pages are public (`public_paths` in `cloudinabottle.toml`), because the mobile app and your guests don't have your Cloud in a Bottle session. Immich checks its own session or share key on every API call. The web app and sign-in stay owner-only.
 - Password login is off. Other settings can be changed in Immich, except the ones set through `IMMICH_CONFIG_*`, which it shows as locked.

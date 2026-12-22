@@ -1,5 +1,6 @@
 import subprocess
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
@@ -108,7 +109,6 @@ def test_photos_and_sign_in_survive_a_restart(stack: OpenhostStack) -> None:
     content = make_png()
     asset_id = upload_photo(stack, api, content)
     assert (stack.data_dir / "postgres-19").is_dir()
-    assert not (stack.data_dir / "photos").exists()
     find = 'find "$OPENHOST_APP_ARCHIVE_DIR/photos/upload" -name "*.png"'
     stored = subprocess.run(
         ["podman", "exec", stack.container_name, "sh", "-c", find], check=True, capture_output=True, text=True
@@ -130,40 +130,32 @@ def test_photos_and_sign_in_survive_a_restart(stack: OpenhostStack) -> None:
     assert (stack.temp_data_dir / "valkey" / "dump.rdb").exists(), "queued jobs were lost in the restart"
 
 
-UPGRADE_SCRIPT = r"""
-set -euo pipefail
-old=/usr/lib/postgresql/14/bin; new=/usr/lib/postgresql/19/bin
-mkdir -p /data/app; install -d -o postgres -g postgres -m 700 /data/app/postgres; cd /tmp
-as() { s6-setuidgid postgres "$@"; }
-as $old/initdb -D /data/app/postgres --auth=trust --data-checksums --encoding=UTF8 --no-locale
-as $old/pg_ctl -D /data/app/postgres -w -l /tmp/old.log -o "-k /tmp -c shared_preload_libraries=vchord.so" start
-as psql -h /tmp -v ON_ERROR_STOP=1 -c "CREATE ROLE immich LOGIN SUPERUSER" -c "CREATE DATABASE immich OWNER immich"
-as psql -h /tmp -d immich -v ON_ERROR_STOP=1 -c "CREATE EXTENSION vchord CASCADE" \
-    -c "CREATE TABLE photo (name text, embedding vector(3))" -c "INSERT INTO photo VALUES ('cat', '[1,2,3]')" \
-    -c "CREATE INDEX photo_index ON photo USING vchordrq (embedding vector_cosine_ops)"
-as $old/pg_ctl -D /data/app/postgres -w -m fast stop
-# Twice, as on two boots.
-prepare-postgres.sh /data/app; prepare-postgres.sh /data/app
-as $new/pg_ctl -D /data/app/postgres-19 -w -l /tmp/new.log start
-echo "RESULT $(as psql -h 127.0.0.1 -U immich -Atc "SELECT name, embedding, current_setting('server_version_num')::int / 10000 FROM photo")"
-test -s /data/app/postgres-14.bak/PG_VERSION
-"""
-
-
-def test_postgres_14_database_is_upgraded(stack: OpenhostStack) -> None:
-    """Installs from before 1.0.0 have a Postgres 14 database, which must come through the upgrade with its data."""
+def test_data_from_an_old_version_is_refused(stack: OpenhostStack, tmp_path: Path) -> None:
+    """Versions before 1.0.0 stored data this one can't read: the app stops and says so, leaving the files alone."""
+    photo = tmp_path / "photos" / "photo.jpg"
+    photo.parent.mkdir()
+    photo.write_bytes(b"old photo")
     image = subprocess.run(
         ["podman", "inspect", "--format", "{{.Image}}", stack.container_name],
         check=True,
         capture_output=True,
         text=True,
     ).stdout.strip()
+    settings = {
+        "OPENHOST_APP_NAME": "immich",
+        "OPENHOST_ZONE_DOMAIN": "example.com",
+        "OPENHOST_APP_DATA_DIR": "/data/app_data/immich",
+        "OPENHOST_APP_ARCHIVE_DIR": "/data/app_archive/immich",
+        "OPENHOST_APP_TEMP_DIR": "/data/app_temp_data/immich",
+    }
+    env = [arg for name, value in settings.items() for arg in ("-e", f"{name}={value}")]
     result = subprocess.run(
-        ["podman", "run", "--rm", "-e", "PATH=/command:/usr/local/bin:/usr/bin:/bin", "--entrypoint", "bash", image]
-        + ["-c", UPGRADE_SCRIPT],
+        ["podman", "run", "--rm", *env, "-v", f"{tmp_path}:/data/app_data/immich", image],
         check=False,
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=60,
     )
-    assert result.returncode == 0 and "RESULT cat|[1,2,3]|19" in result.stdout, result.stdout[-3000:] + result.stderr
+    logs = result.stdout + result.stderr
+    assert result.returncode != 0 and "holds data from a version of this app before 1.0.0" in logs, logs[-3000:]
+    assert [p.name for p in tmp_path.iterdir()] == ["photos"] and photo.read_bytes() == b"old photo"

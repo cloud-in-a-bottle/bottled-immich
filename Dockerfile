@@ -8,17 +8,13 @@ ARG PGVECTOR_VERSION=0.8.7
 ARG VCHORD_VERSION=1.5.0
 ARG VCHORD_SHA256_AMD64=ae2c40877942f4882c7ebb7ef02553e6f2c83d5800ae98bc8a9bdc92342edf9e
 ARG VCHORD_SHA256_ARM64=53d31a55d7591131772fd930507e2cd95c6041a352fd2e37846cf50c76740751
-# Only used by upgrade-postgres.sh, to read Postgres 14 databases written by app versions before 1.0.0.
-ARG VCHORD14_VERSION=1.1.1
-ARG VCHORD14_SHA256_AMD64=5d2cbceac11acb7f0da2f27d3d0e2d3a0698485e5b674047e8255c5a075841a9
-ARG VCHORD14_SHA256_ARM64=772985e571488677588da5b4a3bea1e62da6efa6209bdbf75f070cddf7861af5
 
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) vchord_sha="$VCHORD_SHA256_AMD64"; vchord14_sha="$VCHORD14_SHA256_AMD64" ;; \
-        arm64) vchord_sha="$VCHORD_SHA256_ARM64"; vchord14_sha="$VCHORD14_SHA256_ARM64" ;; \
+        amd64) vchord_sha="$VCHORD_SHA256_AMD64" ;; \
+        arm64) vchord_sha="$VCHORD_SHA256_ARM64" ;; \
         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
     . /etc/os-release; \
@@ -31,23 +27,14 @@ RUN set -eux; \
     echo "create_main_cluster = false" >> /etc/postgresql-common/createcluster.conf; \
     mkdir /tmp/debs; cd /tmp/debs; \
     curl -fsSL -o vchord.deb "https://github.com/pgsty/vchord/releases/download/${VCHORD_VERSION}/postgresql-19-vchord_${VCHORD_VERSION}-1_${arch}.deb"; \
-    curl -fsSL -o vchord14.deb "https://github.com/tensorchord/VectorChord/releases/download/${VCHORD14_VERSION}/postgresql-14-vchord_${VCHORD14_VERSION}-1_${arch}.deb"; \
     echo "$vchord_sha  vchord.deb" | sha256sum -c -; \
-    echo "$vchord14_sha  vchord14.deb" | sha256sum -c -; \
     apt-get install -y --no-install-recommends \
         nginx-light \
         valkey-server \
         postgresql-19 \
         "postgresql-19-pgvector=${PGVECTOR_VERSION}-*" \
         ./vchord.deb; \
-    # Postgres 14 is unpacked, not installed: the upgrade needs its server and extensions, but not its LLVM JIT.
-    apt-get download postgresql-14 "postgresql-14-pgvector=${PGVECTOR_VERSION}-*"; \
-    for deb in postgresql-14*.deb vchord14.deb; do dpkg-deb -x "$deb" /tmp/pg14; done; \
-    rm -rf /tmp/pg14/usr/lib/postgresql/14/lib/bitcode /tmp/pg14/usr/lib/postgresql/14/lib/llvmjit*; \
-    cp -a /tmp/pg14/usr/lib/postgresql/14/. /usr/lib/postgresql/14/; \
-    cp -a /tmp/pg14/usr/share/postgresql/14/. /usr/share/postgresql/14/; \
-    if ldd /usr/lib/postgresql/14/bin/postgres /usr/lib/postgresql/14/lib/*.so | grep "not found"; then exit 1; fi; \
-    cd /; rm -rf /tmp/debs /tmp/pg14 /etc/apt/sources.list.d/pgdg.list /etc/nginx/sites-enabled; \
+    cd /; rm -rf /tmp/debs /etc/apt/sources.list.d/pgdg.list /etc/nginx/sites-enabled; \
     apt-get clean; rm -rf /var/lib/apt/lists/*
 
 COPY rootfs/ /
@@ -56,6 +43,8 @@ COPY rootfs/ /
 # settings that depend on the instance (URLs, storage paths) and the OIDC client secret at boot.
 ENV PUID=0 \
     PGID=0 \
+    # Stop the container when a startup step fails, so the error is visible instead of a half-started app.
+    S6_BEHAVIOUR_IF_STAGE2_FAILS=2 \
     DB_HOSTNAME=127.0.0.1 \
     DB_PORT=5432 \
     DB_USERNAME=immich \

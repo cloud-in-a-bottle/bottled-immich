@@ -8,17 +8,20 @@ log() { echo "[prepare-app] $*"; }
 data_dir="${OPENHOST_APP_DATA_DIR:?}"
 archive_dir="${OPENHOST_APP_ARCHIVE_DIR:?}"
 temp_dir="${OPENHOST_APP_TEMP_DIR:?}"
+pg_dir="$data_dir/postgres-19"
+pg_bin=/usr/lib/postgresql/19/bin
 router_url="${OPENHOST_ROUTER_PUBLIC_URL:-https://}"
 public_url="${router_url%%://*}://${OPENHOST_APP_NAME:?}.${OPENHOST_ZONE_DOMAIN:?}"
 
 setting() { printf '%s' "$2" > "/run/s6/container_environment/$1"; }
 
-# Versions before 1.0.0 kept photos in app data. Those installs stay there; new ones use the archive tier.
-if [[ -d "$data_dir/photos" ]]; then
-    media_dir="$data_dir/photos"
-else
-    media_dir="$archive_dir/photos"
+if [[ -e "$data_dir/postgres" || -e "$data_dir/photos" ]]; then
+    log "FATAL: $data_dir holds data from a version of this app before 1.0.0, which this version can't read."
+    log "Nothing was changed. Move the files somewhere safe or delete them, then start the app again."
+    exit 1
 fi
+
+media_dir="$archive_dir/photos"
 mkdir -p "$media_dir" "$temp_dir/ml-models" "$temp_dir/cache"
 install -d -o valkey -g valkey "$temp_dir/valkey"
 chown -R valkey:valkey "$temp_dir/valkey"
@@ -33,11 +36,23 @@ setting IMMICH_CONFIG_SERVER_EXTERNAL_DOMAIN "$public_url"
 # Shared by Immich and the OIDC bridge, new on every boot and never written to the app's storage.
 setting IMMICH_CONFIG_OAUTH_CLIENT_SECRET "$(head -c 32 /dev/urandom | base64 | tr -d '\n=+/')"
 setting VALKEY_DATA_DIR "$temp_dir/valkey"
-setting POSTGRES_DATA_DIR "$data_dir/postgres-19"
+setting POSTGRES_DATA_DIR "$pg_dir"
 log "url: $public_url, photos: $media_dir"
 
-# Left by versions before 1.0.0: an OIDC signing key, a config file with a fixed client secret, an unused folder.
-rm -f "$data_dir/oidc/signing-key.pem" "$data_dir/config/system.json"
-rmdir "$data_dir/oidc" "$data_dir/config" "$data_dir/secrets" 2>/dev/null || true
-
-/usr/local/bin/prepare-postgres.sh "$data_dir"
+install -d -o postgres -g postgres /var/run/postgresql
+if [[ ! -s "$pg_dir/PG_VERSION" ]]; then
+    log "creating the database"
+    # Built in a temporary folder and renamed when complete, so an interrupted first start begins again.
+    rm -rf "$pg_dir.tmp"
+    install -d -o postgres -g postgres -m 700 "$pg_dir.tmp"
+    cd /tmp
+    s6-setuidgid postgres "$pg_bin/initdb" -D "$pg_dir.tmp" --auth=trust --encoding=UTF8 --no-locale > /dev/null
+    # Superuser, because Immich creates its extensions and dumps the whole server for its backups.
+    s6-setuidgid postgres "$pg_bin/postgres" --single -D "$pg_dir.tmp" postgres > /dev/null <<'SQL'
+CREATE ROLE immich LOGIN SUPERUSER
+CREATE DATABASE immich OWNER immich
+SQL
+    mv -T "$pg_dir.tmp" "$pg_dir"
+fi
+chown -R postgres:postgres "$pg_dir"
+install -o postgres -g postgres -m 600 /usr/local/lib/cloudinabottle/{postgresql,pg_hba}.conf "$pg_dir/"
