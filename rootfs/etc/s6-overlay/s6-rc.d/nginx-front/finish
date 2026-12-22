@@ -1,2 +1,0 @@
-#!/usr/bin/with-contenv bash
-exec s6-svscanctl -t /run/s6/services

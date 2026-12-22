@@ -1,0 +1,5 @@
+#!/usr/bin/with-contenv bash
+# Immich's job queue and cache. Saved to disk, because Immich doesn't re-queue the jobs of photos that were waiting for
+# machine learning when it stopped. noeviction, because evicting keys loses jobs too.
+exec s6-setuidgid valkey valkey-server --bind 127.0.0.1 --port 6379 --dir "$VALKEY_DATA_DIR" --save 60 1 \
+    --appendonly no --maxmemory-policy noeviction
