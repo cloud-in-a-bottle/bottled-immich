@@ -1,6 +1,6 @@
 [app]
 name = "immich"
-version = "1.0.0"
+version = "1.0.1"
 release_tag_format = "semver"
 description = "Immich, self-hosted photo and video management: back up your phone, search your library, and share albums."
 authors = ["Andrew Laack <andrew@laack.co>"]
