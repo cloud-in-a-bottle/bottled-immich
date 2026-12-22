@@ -1,0 +1,4 @@
+#!/usr/bin/with-contenv bash
+/usr/bin/python3 -u /usr/local/lib/cloudinabottle/setup_owner.py ||
+    echo "[setup-owner] failed: the owner may see Immich's welcome screens on first sign-in"
+touch /run/immich-ready

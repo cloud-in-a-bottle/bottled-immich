@@ -1,102 +1,53 @@
 # bottled-immich
 
-[Immich](https://immich.app) photo and video management, packaged
-as a Cloud in a Bottle app, with an in-container OIDC bridge that gates
-sign-in on the Cloud in a Bottle compute-space owner session.
+[Immich](https://immich.app) for [Cloud in a Bottle](https://cloudinabottle.org): a self-hosted alternative to Google Photos. Back up your phone, search your library by content or face, and share albums.
 
-## What's in the box
+It runs Immich's server and machine learning with their database in one container, and signs you in automatically.
 
-A single container with all of:
+## Using it
 
-- **Immich server** + **Immich machine-learning** (from the
-  [imagegenius/immich](https://github.com/imagegenius/docker-immich)
-  community single-container build).
-- **Postgres 14** with **VectorChord** and **pgvectors** extensions
-  (binaries copied from
-  [`ghcr.io/immich-app/postgres:14-vectorchord...`](https://github.com/immich-app/base-images)
-  via a multi-stage build).
-- **Valkey** (Redis-compatible cache) for Immich's job queue.
-- **OIDC bridge** -- a small Starlette + PyJWT service that
-  implements the subset of OIDC Immich needs (discovery, JWKS,
-  authorize, token, userinfo) and accepts requests as
-  authenticated when Cloud in a Bottle has stamped them with
-  `X-OpenHost-Is-Owner: true`.
-- **nginx** fronting the whole thing on port 8080: routes
-  `/_oidc/*` to the bridge and everything else to immich-server.
-- s6-overlay to supervise everything together.
+- **Web:** open the app. You're signed in as its administrator, with nothing to set up.
+- **Phone:** install Immich's [mobile app](https://docs.immich.app/features/mobile-app), enter the app's address (`https://immich.<your domain>`) and tap "Sign in with Cloud in a Bottle". It opens your browser, where you may need to sign in to your instance. The mobile app has to be version 3 or later.
+- **Sharing:** links you create in Immich open for anyone who has them. Set a password or an expiry date in the link's settings.
 
-## How the SSO flow works
+Smart search and face recognition start working once their models (about 2.6 GB) have downloaded, which begins with your first upload.
 
-1. User visits `https://immich.<zone>/`. Cloud in a Bottle's perimeter does
-   the usual session check; the owner's request lands at our
-   nginx, with `X-OpenHost-Is-Owner: true` attached.
-2. Immich is configured (via a pre-baked `system.json`) with OAuth
-   *and* Auto Launch enabled, pointing its issuer URL at our own
-   `/_oidc` endpoint.
-3. Immich's web client redirects the user to
-   `/_oidc/authorize?...`. Our OIDC bridge sees the Cloud in a Bottle owner
-   header, mints an authorization code, and 302s back to Immich's
-   redirect URI.
-4. Immich's server hits `/_oidc/token` to exchange the code, gets
-   back a signed RS256 ID token + access token, calls
-   `/_oidc/userinfo`, and registers the email as a local Immich
-   account on first sign-in (`autoRegister: true`).
-5. The user is in. Subsequent visits skip everything: the Cloud in a Bottle
-   session cookie keeps the request authenticated; Immich's own
-   session cookie keeps the user logged in until either expires.
+## Where your data is
 
-If the Cloud in a Bottle session is missing (the user is not signed in), the
-bridge bounces them to `https://<zone>/login`, Cloud in a Bottle handles the
-login, and the OAuth flow resumes.
+| Data | Storage |
+| --- | --- |
+| Photos and videos, and Immich's nightly database dumps | archive (`photos/`) |
+| Database | app data (`postgres-19/`) |
+| Machine learning models, job queue | temporary |
 
-The Immich password-login path is disabled by default
-(`passwordLogin.enabled: false` in `system.json`), so OIDC is the
-only way in.
+**The archive isn't part of Cloud in a Bottle's bundled backups.** By default it's on your instance's own disk, so keep a second copy of your photos: connect the archive to S3 in the dashboard, or use the backup options in Immich's settings.
 
-## Constraints / known limitations
+## Updating from a version before 1.0.0
 
-- **Single-tenant.** Cloud in a Bottle itself is single-owner today, so the
-  OIDC bridge derives all user identity from a single
-  `OPENHOST_OWNER_EMAIL` (configurable; defaults to
-  `owner@openhost.local`). Inviting other people to the Immich
-  instance is not supported until Cloud in a Bottle grows multi-user
-  identity.
-- **No mobile app SSO.** The Immich mobile apps' OAuth callback
-  scheme (`app.immich:///oauth-callback`) needs the user to be
-  signed into Cloud in a Bottle in their mobile browser at the time, which
-  works on iOS/Android but is awkward. Use the web app for now.
-- **Large image (~3-4 GiB).** Immich's ML stack has CLIP +
-  facial-recognition models baked in; first deploy is slow.
-- **Memory hungry.** ML models load ~1.5 GiB into RAM at full tilt.
-  Default manifest requests 6 GiB; bump for big libraries.
+The first start upgrades the database from Postgres 14 to 19 and Immich to version 4. It needs free disk space for a second copy of the database. You need version 3 or later of the mobile app afterwards.
 
-## Files
+- The old database stays in the app's data as `postgres-14.bak`. Once everything looks right, delete it. To go back instead, delete `postgres-19`, rename `postgres-14.bak` to `postgres`, and run the previous image, if your instance still has it (it can't be built from source any more). Anything added since the update won't be in it.
+- If the upgrade fails, the app keeps showing "Immich is starting", the reason is in its logs, and your data is still in the old database.
+- Photos stay where they were, in app data, which is included in backups. To move them to the archive, stop the app, move the `photos` folder from its app data to its archive folder, and start it: Immich updates its records.
 
-- `openhost.toml` -- Cloud in a Bottle manifest (port 8080, app_data, 6 GiB
-  RAM, 3 cores).
-- `Dockerfile` -- multi-stage build extending `imagegenius/immich`
-  with Postgres, Valkey, nginx, OIDC bridge.
-- `nginx.conf` -- request router on :8080.
-- `oidc-bridge/server.py` -- Starlette OIDC implementation.
-- `oidc-bridge/requirements.txt` -- Python pins.
-- `rootfs/usr/local/bin/openhost-prepare.sh` -- first-boot init
-  (generates DB password, OIDC client_id/secret, Postgres data dir,
-  Immich `system.json`).
-- `rootfs/etc/s6-overlay/s6-rc.d/<svc>/...` -- s6-rc service
-  definitions for postgres, valkey, oidc-bridge, nginx-front, and
-  the openhost-init oneshot that runs them all.
+## How it works
 
-## Security
+- `Dockerfile` adds Postgres 19 (with pgvector and VectorChord), Valkey and nginx to [imagegenius/immich](https://github.com/imagegenius/docker-immich), the single-container build that Immich's documentation links to.
+- `rootfs/etc/s6-overlay/s6-rc.d/` defines the services. `prepare-app.sh` and `prepare-postgres.sh` run before them on every boot.
+- `oidc_bridge.py` signs you in. Immich only supports single sign-on through OpenID Connect, so this is a minimal provider that vouches for whoever the router says is the owner. `setup_owner.py` uses it on first boot to create your account and skip the welcome screens.
+- nginx is the only way in. Immich's API and share pages are public (`public_paths` in `cloudinabottle.toml`), because the mobile app and your guests don't have your Cloud in a Bottle session. Immich checks its own session or share key on every API call. The web app and sign-in stay owner-only.
+- Password login is off. Other settings can be changed in Immich, except the ones set through `IMMICH_CONFIG_*`, which it shows as locked.
 
-- Everything inside the container talks over loopback only. nginx is
-  the sole entry point on port 8080.
-- The OIDC bridge listens on `127.0.0.1:9000` so external traffic
-  cannot bypass nginx and skip the Cloud in a Bottle owner check.
-- The DB password and OIDC client secret are generated on first
-  boot and stored in `$OPENHOST_APP_DATA_DIR/secrets/` with mode
-  0600; they survive image upgrades.
-- Postgres `pg_hba.conf` allows `trust` from the local socket
-  (postgres user only) and `md5` from 127.0.0.1; nothing else.
-- The `passwordLogin.enabled: false` Immich setting means a leaked
-  Immich password cannot log anyone in -- the only path is OAuth
-  through our bridge, which requires a Cloud in a Bottle owner session.
+Sign-in works on your instance's primary domain only.
+
+## Development
+
+`cloudinabottle.toml` sets `prebuilt_image`, so Cloud in a Bottle pulls our signed prebuilt image (built by CI from each release tag) instead of building the Dockerfile. To fork and modify this app, comment out `prebuilt_image` so your instance builds from source.
+
+`uv run pytest` builds the image and runs it behind the real Cloud in a Bottle router. It needs podman and, once, `uv run playwright install chromium`.
+
+To update Immich, change the version and digest in the Dockerfile's `FROM`. When Immich's [`docker-compose.yml`](https://github.com/immich-app/immich/blob/main/docker/docker-compose.yml) moves to a newer Postgres image, match its pgvector and VectorChord versions.
+
+## License
+
+The packaging in this repository is under the [MIT license](LICENSE). Immich is under the [AGPL-3.0](https://github.com/immich-app/immich/blob/main/LICENSE), and the base image under the [GPL-3.0](https://github.com/imagegenius/docker-immich/blob/main/LICENSE).

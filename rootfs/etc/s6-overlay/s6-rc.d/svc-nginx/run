@@ -1,0 +1,4 @@
+#!/usr/bin/with-contenv bash
+# Starts before everything else, so visitors see a "starting" page while Immich boots or its database is upgraded.
+rm -f /run/immich-ready
+exec nginx -g 'daemon off;'

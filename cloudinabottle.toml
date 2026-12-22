@@ -1,51 +1,45 @@
 [app]
 name = "immich"
-version = "0.1.0"
-description = "Immich self-hosted photo and video management, with OIDC bridge for Cloud in a Bottle SSO"
+version = "1.0.0"
+release_tag_format = "semver"
+description = "Immich, self-hosted photo and video management: back up your phone, search your library, and share albums."
 authors = ["Andrew Laack <andrew@laack.co>"]
 
 [runtime.container]
-# nginx fronts the entire app on :8080; the OpenHost router proxies
-# this through https://<app>.<zone>/. Inside the container nginx
-# routes /_oidc/* to the OIDC bridge and everything else to the
-# Immich server. Postgres, Valkey, machine-learning, and the OIDC
-# bridge are all internal sidecar processes supervised by s6-overlay.
 image = "Dockerfile"
+# Cloud in a Bottle pulls this signed prebuilt image (built from the release tag's commit by CI) instead of building
+# `image`. If you fork this app and change it, comment this line out so your instance builds `image` instead.
+prebuilt_image = "registry.cloudinabottle.org/bottled-immich"
 port = 8080
 
-[resources]
-# Immich's machine-learning service loads ~1.5 GiB of models into
-# RAM at full tilt. Postgres + redis + the Node server add another
-# couple hundred MiB. 6 GiB is on the lower end of what people
-# self-host Immich at; bump for large libraries.
-memory_mb = 6144
-cpu_millicores = 3000
-
 [routing]
-# OIDC discovery and token endpoints must be public so Immich-server
-# can reach them server-side (those calls don't carry an OpenHost
-# session cookie). The user-facing /authorize endpoint is NOT in
-# public_paths -- it needs the X-OpenHost-Is-Owner header that
-# OpenHost only stamps on authenticated-owner requests, so the
-# bridge can identify the owner by something other than the
-# anonymous query string.
-#
-# OpenHost's path matcher is a prefix match, so we list each
-# individual endpoint explicitly to avoid a /_oidc/ blanket entry
-# accidentally exposing /authorize too.
+health_check = "/api/server/ping"
+# The web app at / and the owner's sign-in (/_oidc/authorize) stay owner-only. These work without the owner's session:
 public_paths = [
-    "/_oidc/.well-known/openid-configuration",
-    "/_oidc/jwks",
-    "/_oidc/token",
-    "/_oidc/userinfo",
+    # Immich checks its own session, API key or share key on every call. The mobile apps can't send the owner's cookie.
+    "/api/",
+    "/.well-known/immich",
+    # Share links, and the static files those pages load.
+    "/share/",
+    "/s/",
+    "/_app/",
+    "/custom.css",
+    "/favicon.ico",
+    "/icon.svg",
+    "/apple-icon-180.png",
+    "/manifest.json",
+    "/light_skeleton.png",
+    "/dark_skeleton.png",
 ]
 
+[resources]
+# Immich's own minimum. Importing 24-megapixel photos and a 4K video peaked at 3.8 GB.
+memory_mb = 6144
+cpu_cores = 3
+
 [data]
-# Persistent volume holds:
-#   /data/app_data/immich/postgres/   -- Postgres DB
-#   /data/app_data/immich/photos/     -- IMMICH_MEDIA_LOCATION (uploaded
-#                                        and original assets, the bulk
-#                                        of the storage)
-#   /data/app_data/immich/config/     -- ML model cache, app config
-#   /data/app_data/immich/oidc/       -- OIDC bridge signing key + state
+# app_data: the Postgres database. app_archive: photos, videos and Immich's nightly database dumps.
+# app_temp_data: machine learning models (about 2.6 GB, downloaded on first use) and the job queue.
 app_data = true
+app_archive = true
+app_temp_data = true
