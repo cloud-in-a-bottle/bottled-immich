@@ -13,6 +13,8 @@ jobs:
     needs: test
     if: github.event_name == 'push'
     uses: cloud-in-a-bottle/app-template/.github/workflows/app-image.yml@main
+    with:
+      arm64: true
     permissions:
       contents: read
       id-token: write
